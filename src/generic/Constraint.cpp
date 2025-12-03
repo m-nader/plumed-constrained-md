@@ -18,33 +18,35 @@
 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ */
 
 #include "core/ActionAtomistic.h"
-#include "core/ActionWithValue.h"
+#include "core/ActionPilot.h"
 #include "core/ActionRegister.h"
 #include "core/PlumedMain.h"
+#include "core/ActionSet.h"
 #include "tools/Vector.h"
+#include "tools/Matrix.h"
+#include "tools/AtomNumber.h"
+#include "tools/Tools.h"
+#include "core/PbcAction.h"
+#include "tools/Pbc.h"
 
 namespace PLMD {
-namespace bias {
+namespace generic {
 
-class Constraint : public ActionAtomistic, public ActionWithValue {
-private:
+class Constraint :
+  public ActionPilot,
+  public ActionAtomistic {
   std::vector<AtomNumber> atoms_;
   std::vector<double>     masses_;
   double                  totalMass_;
-  Value*                  force2Val_;
   bool                    first;
-
 public:
   explicit Constraint(const ActionOptions&ao);
-  static void registerKeywords(Keywords&);
+  static void registerKeywords( Keywords& keys );
   bool actionHasForces() override {
     return true;
   }
   void calculate() override;
   void apply() override;
-  unsigned getNumberOfDerivatives() override {
-    plumed_merror("You should not call this function");
-  };
 };
 
 PLUMED_REGISTER_ACTION(Constraint,"FIX_COM_FORCE")
@@ -52,22 +54,21 @@ PLUMED_REGISTER_ACTION(Constraint,"FIX_COM_FORCE")
 void Constraint::registerKeywords(Keywords& keys) {
   Action::registerKeywords(keys);
   ActionAtomistic::registerKeywords(keys);
-  ActionWithValue::registerKeywords(keys);
 
   keys.add("atoms","ATOMS",
            "the atom indices defining the group whose COM acceleration is constrained");
   keys.add("optional","TARGET",
            "Rx,Ry,Rz reference COM position (informational only, not used in the force)");
+  keys.add("compulsory","STRIDE","1","the frequency with which molecules are reassembled.  Unless you are completely certain about what you are doing leave this set equal to 1!");
   keys.addOutputComponent("force2","default",
                           "squared magnitude of the total constraint force applied");
 }
 
 Constraint::Constraint(const ActionOptions&ao):
   Action(ao),
+  ActionPilot(ao),
   ActionAtomistic(ao),
-  ActionWithValue(ao),
   totalMass_(0.0),
-  force2Val_(NULL),
   first(true)
 {
   // Read atom group
@@ -88,10 +89,6 @@ Constraint::Constraint(const ActionOptions&ao):
   // Request atoms
   requestAtoms(atoms_);
 
-  // Output component
-  addComponentWithDerivatives("force2");
-  componentIsNotPeriodic("force2");
-  force2Val_=getPntrToComponent("force2");
 }
 
 void Constraint::calculate() {
@@ -115,34 +112,38 @@ void Constraint::calculate() {
     }
     first=false;
   }
-  
+  Vector sumF(0.0,0.0,0.0);
+  for(unsigned i=0; i<getNumberOfAtoms(); i++) {
+      std::pair<std::size_t,std::size_t> a = getValueIndices( AtomNumber::index(i));
+      Vector ato=getGlobalPosition(a);
+      log.printf("FIX_COM_FORCE: atom=%u indices=(%zu,%zu) position=(%g,%g,%g)\n", atoms_[i], a.first, a.second, ato[0], ato[1], ato[2]);
+      Vector f = getForce(a);
+      log.printf("FIX_COM_FORCE: atom=%u force=(%g,%g,%g)\n", atoms_[i], f[0], f[1], f[2]);
+      sumF+=f;
+    }
   }
 
 void Constraint::apply() {
-  
-  // Sum current forces on group
   Vector sumF(0.0,0.0,0.0);
-  for(unsigned i=0;i<getNumberOfAtoms();++i) {
-    std::pair<std::size_t,std::size_t> a = getValueIndices( AtomNumber::index(i));
-    log.printf("FIX_COM_FORCE: atom=%u indices=(%zu,%zu)\n", atoms_[i], a.first, a.second);
-    Vector f = getForce(a);
-    log.printf("FIX_COM_FORCE: atom=%u force=(%g,%g,%g)\n", atoms_[i], f[0], f[1], f[2]);
-    sumF+=f;
-  }
+  for(unsigned i=0; i<getNumberOfAtoms(); i++) {
+      std::pair<std::size_t,std::size_t> a = getValueIndices( AtomNumber::index(i));
+      Vector ato=getGlobalPosition(a);
+      log.printf("FIX_COM_FORCE: atom=%u indices=(%zu,%zu) position=(%g,%g,%g)\n", atoms_[i], a.first, a.second, ato[0], ato[1], ato[2]);
+      Vector f = getForce(a);
+      log.printf("FIX_COM_FORCE: atom=%u force=(%g,%g,%g)\n", atoms_[i], f[0], f[1], f[2]);
+      sumF+=f;
+    }
   log.printf("FIX_COM_FORCE: sumF=(%g,%g,%g)\n", sumF[0], sumF[1], sumF[2]);
-
+  
   Vector lambda=(-1.0/totalMass_)*sumF;
   log.printf("FIX_COM_FORCE: lambda=(%g,%g,%g)\n", lambda[0], lambda[1], lambda[2]);
   // Apply constraint forces Fc_i = m_i * lambda
-  double force2=0.0;
   for(unsigned i=0;i<getNumberOfAtoms();++i) {
     double mi=masses_[i];
     Vector Fc=mi*lambda;
     std::pair<std::size_t,std::size_t> a = getValueIndices( getAbsoluteIndex(i) );
     addForce(a,Fc);
-    force2+=Fc.modulo2();
   }
-  force2Val_->set(force2);
 }
 
 } // namespace bias
