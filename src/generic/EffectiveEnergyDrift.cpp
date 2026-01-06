@@ -286,7 +286,6 @@ void EffectiveEnergyDrift::update() {
     pbox=box;
     pfbox=fbox;
     initialBias=plumed.getBias();
-
     isFirstStep=false;
   }
 
@@ -347,15 +346,22 @@ void EffectiveEnergyDrift::update() {
 
   //compute the effective energy drift on local atoms
 
+  // DEBUG: run serially so we can safely inspect forces/pForces
   double eed_tmp=eed;
-  #pragma omp parallel for reduction(+:eed_tmp)
   for(int i=0; i<nLocalAtoms; i++) {
     Vector dst=delta(pPositions[i],positions[i]);
     if(pbc)
       for(unsigned k=0; k<3; k++) {
         dst[k]=Tools::pbc(dst[k]);
       }
+    // Print current and previous forces for this local atom
+    log.printf("EffectiveEnergyDrift DEBUG i=%d dst=(%g,%g,%g)\n",
+               i,
+               dst[0], dst[1], dst[2]);
     eed_tmp += dotProduct(dst, forces[i]+pForces[i])*0.5;
+    log.printf("EffectiveEnergyDrift DEBUG i=%d contribution to EED: %g\n",
+               i,
+               dotProduct(dst, forces[i]+pForces[i])*0.5);
   }
 
   eed=eed_tmp;
